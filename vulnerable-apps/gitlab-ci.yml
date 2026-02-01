@@ -1,0 +1,105 @@
+# .gitlab-ci.yml - Intentionally Vulnerable CI/CD Pipeline
+
+variables:
+  DOCKER_REGISTRY: "registry.pipeline.htb:5000"
+  VAULT_ADDR: "http://vault.pipeline.htb:8200"
+  # SECURITY ISSUE: Hardcoded credentials in variables
+  REGISTRY_USER: "gitlab-ci"
+  REGISTRY_PASSWORD: "R3gistry@Pass2024"  # Intentionally exposed
+  VAULT_TOKEN: "hvs.CAESI...placeholder"  # Will be replaced with actual token
+  AWS_ACCESS_KEY_ID: "AKIA****************"  # Fake but realistic
+  AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCY****"  # Fake
+
+stages:
+  - build
+  - test
+  - deploy
+  - security
+
+# SECURITY ISSUE: Debug mode enabled
+.debug_template: &debug_config
+  before_script:
+    - echo "CI_DEBUG_TRACE enabled"
+    - env | grep -E '(PASSWORD|TOKEN|SECRET|KEY)' || true
+
+build_docker_image:
+  <<: *debug_config
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_TLS_CERTDIR: ""
+    # SECURITY ISSUE: Docker socket mounted
+  script:
+    - echo "Building application image..."
+    - docker login -u $REGISTRY_USER -p $REGISTRY_PASSWORD $DOCKER_REGISTRY
+    - docker build -t $DOCKER_REGISTRY/webapp:${CI_COMMIT_SHA} .
+    - docker push $DOCKER_REGISTRY/webapp:${CI_COMMIT_SHA}
+    # SECURITY ISSUE: Image not scanned for vulnerabilities
+  only:
+    - main
+    - develop
+
+run_tests:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - pip install -r requirements.txt
+    - pytest tests/
+  only:
+    - main
+    - develop
+
+# SECURITY ISSUE: Secrets fetched from Vault and exposed in logs
+fetch_secrets:
+  <<: *debug_config
+  stage: deploy
+  image: hashicorp/vault:1.15
+  script:
+    - echo "Fetching secrets from Vault..."
+    - export VAULT_TOKEN=${VAULT_TOKEN}
+    - vault login ${VAULT_TOKEN}
+    - vault kv get -format=json secret/database/credentials
+    - vault kv get -format=json secret/api/keys
+    # SECURITY ISSUE: Secrets printed to logs
+    - echo "Database password retrieved"
+  only:
+    - main
+
+deploy_to_kubernetes:
+  stage: deploy
+  image: bitnami/kubectl:latest
+  script:
+    - echo "Deploying to Kubernetes..."
+    - kubectl config set-cluster pipeline --server=https://kubernetes.pipeline.htb:6443
+    - kubectl config set-context pipeline --cluster=pipeline
+    - kubectl config use-context pipeline
+    # SECURITY ISSUE: Service account token used without proper validation
+    - kubectl apply -f k8s/deployment.yaml
+    - kubectl apply -f k8s/service.yaml
+  only:
+    - main
+  environment:
+    name: production
+    url: https://app.pipeline.htb
+
+# SECURITY ISSUE: Security scan results not enforced
+security_scan:
+  stage: security
+  image: aquasec/trivy:latest
+  script:
+    - trivy image $DOCKER_REGISTRY/webapp:${CI_COMMIT_SHA}
+  allow_failure: true  # SECURITY ISSUE: Failures allowed
+  only:
+    - main
+
+# SECURITY ISSUE: Manual deployment with elevated privileges
+manual_deploy:
+  stage: deploy
+  script:
+    - echo "Running manual deployment with elevated privileges..."
+    - /opt/deploy/deploy.sh  # SECURITY ISSUE: Custom script with sudo access
+  when: manual
+  only:
+    - main

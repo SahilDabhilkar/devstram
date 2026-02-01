@@ -1,0 +1,160 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pipeline-prod
+---
+# SECURITY ISSUE: Service Account with excessive permissions
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pipeline-deployer
+  namespace: pipeline-prod
+---
+# SECURITY ISSUE: Overly permissive ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pipeline-deployer-role
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "services", "secrets", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]  # SECURITY ISSUE: Allows exec into pods
+    verbs: ["create"]
+---
+# SECURITY ISSUE: Binding service account to cluster role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pipeline-deployer-binding
+subjects:
+  - kind: ServiceAccount
+    name: pipeline-deployer
+    namespace: pipeline-prod
+roleRef:
+  kind: ClusterRole
+  name: pipeline-deployer-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webapp
+  namespace: pipeline-prod
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: webapp
+  template:
+    metadata:
+      labels:
+        app: webapp
+    spec:
+      serviceAccountName: pipeline-deployer  # SECURITY ISSUE: Using privileged SA
+      containers:
+      - name: webapp
+        image: registry.pipeline.htb:5000/webapp:latest
+        ports:
+        - containerPort: 5001
+        env:
+          # SECURITY ISSUE: Secrets as environment variables
+          - name: SECRET_KEY
+            value: "dev-secret-key-change-in-production-2024"
+          - name: VAULT_ADDR
+            value: "http://vault.pipeline.htb:8200"
+          - name: VAULT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: vault-token
+                key: token
+          - name: DATABASE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: db-credentials
+                key: password
+        volumeMounts:
+          # SECURITY ISSUE: Docker socket mounted in container
+          - name: docker-sock
+            mountPath: /var/run/docker.sock
+          # SECURITY ISSUE: Host path mounted
+          - name: host-root
+            mountPath: /host
+            readOnly: false  # SECURITY ISSUE: Writable host mount
+        securityContext:
+          # SECURITY ISSUE: Running as root
+          runAsUser: 0
+          privileged: true  # SECURITY ISSUE: Privileged container
+          capabilities:
+            add:
+              - SYS_ADMIN  # SECURITY ISSUE: Dangerous capability
+      volumes:
+        - name: docker-sock
+          hostPath:
+            path: /var/run/docker.sock
+            type: Socket
+        - name: host-root
+          hostPath:
+            path: /
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webapp-service
+  namespace: pipeline-prod
+spec:
+  type: NodePort
+  selector:
+    app: webapp
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 5001
+      nodePort: 30080
+---
+# SECURITY ISSUE: Secrets stored in Kubernetes (should use Vault)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-token
+  namespace: pipeline-prod
+type: Opaque
+stringData:
+  token: "hvs.CAESIJlU9JkVkM4VN9p5rZ8qYxMjNkOGE3LTRmYzEtOWJkZi0yZjY"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: db-credentials
+  namespace: pipeline-prod
+type: Opaque
+stringData:
+  username: "dbadmin"
+  password: "DB@dminP@ss2024!"
+  host: "postgres.pipeline.htb"
+---
+# SECURITY ISSUE: ConfigMap with sensitive information
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: pipeline-prod
+data:
+  config.yaml: |
+    api:
+      gitlab_url: "http://gitlab.pipeline.htb"
+      gitlab_token: "glpat-xxxxxxxxxxxxxxxxxxxx"
+      registry_url: "http://registry.pipeline.htb:5000"
+      registry_user: "gitlab-ci"
+      registry_password: "R3gistry@Pass2024"
+    vault:
+      address: "http://vault.pipeline.htb:8200"
+      root_token: "hvs.CAESIJlU9JkVkM4VN9p5rZ8qYxMjNkOGE3LTRmYzEtOWJkZi0yZjY"
+    aws:
+      access_key: "AKIAIOSFODNN7EXAMPLE"
+      secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
